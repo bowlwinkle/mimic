@@ -7,10 +7,11 @@ import { readMockFile } from '../src/load.js';
 import { analyze, buildDataset, listFakers } from '../src/generate.js';
 import { createMockServer } from '../src/server.js';
 import { push } from '../src/push.js';
+import { importSource } from '../src/import.js';
 
 const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const VERSION = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).version;
-const DEFAULT_FILES = ['mimic.json', 'mimic.config.js', 'mimic.config.mjs', 'mocks/mimic.json', '.mimic/mimic.json'];
+const DEFAULT_FILES = ['mimic.json', 'mimic.config.ts', 'mimic.config.js', 'mimic.config.mjs', 'mocks/mimic.json', 'mocks/mimic.config.ts', '.mimic/mimic.json'];
 
 const tty = process.stderr.isTTY && !process.env.NO_COLOR;
 const c = (code) => (s) => (tty ? `\x1b[${code}m${s}\x1b[0m` : String(s));
@@ -25,6 +26,7 @@ ${bold('Usage')}
   mimic push     [file] --url http://host/api [-H "K: V"] [-X POST]      Seed a real API (--dry-run, --keep-ids)
   mimic check    [file]                                                 Validate a mock file + show a sample
   mimic fakers   [filter]                                               List faker methods (e.g. "person")
+  mimic import   <openapi.yaml|schema.json|schemas.ts> [-o out] [-n 20]   Mock file from a spec / zod
   mimic init     [file] [--template blog|sources]                       Write a starter mock file
   mimic skill install [--project]                                       Install the Claude Code skill
 
@@ -32,6 +34,7 @@ ${bold('Common options')}
   -n, --count N | name=N   Records per resource (repeatable: -n users=5 -n posts=50)
   -s, --seed N             Seed for reproducible data (default: file "seed" or 1)
   -r, --resource NAME      Only this resource (generate / push)
+  --no-infer               Don't guess faker methods / relations from field names
   -q, --quiet              Less logging
 
 [file] defaults to the first of: ${DEFAULT_FILES.join(', ')}
@@ -60,6 +63,7 @@ const OPTIONS = {
   force: { type: 'boolean', short: 'f' },
   project: { type: 'boolean' },
   quiet: { type: 'boolean', short: 'q' },
+  infer: { type: 'boolean' },
   help: { type: 'boolean', short: 'h' },
   version: { type: 'boolean', short: 'v' },
 };
@@ -118,6 +122,7 @@ async function build(def, values) {
   try {
     const { data, warnings } = await buildDataset(def, {
       seed: values.seed,
+      infer: values.infer,
       counts: parseCounts([...(values.count ?? []), ...(values.amount ?? [])], def),
       only: values.resource,
     });
@@ -138,7 +143,7 @@ async function cmdServe(file, values) {
   let warned = false;
   const loadDef = async () => {
     const def = await readMockFile(file);
-    if (!warned && !quiet) analyze(def).warnings.forEach((w) => info(yellow(`! ${w}`)));
+    if (!warned && !quiet) analyze(def, { infer: values.infer }).warnings.forEach((w) => info(yellow(`! ${w}`)));
     warned = true;
     return def;
   };
@@ -153,6 +158,7 @@ async function cmdServe(file, values) {
   try {
     mock = await createMockServer(loadDef, {
       seed: values.seed,
+      infer: values.infer,
       counts,
       delay: int(values.delay, 'delay') ?? 0,
       base: values.base,
@@ -272,7 +278,7 @@ async function cmdPush(file, values) {
 async function cmdCheck(file, values) {
   file = findFile(file);
   const def = await load(file);
-  const { errors, warnings, order } = analyze(def);
+  const { errors, warnings, order, inferred } = analyze(def, { infer: values.infer });
   info(`${bold(file)}: ${def.resources.length} resource(s)`);
   for (const r of def.resources) info(`  ${cyan(r.name.padEnd(16))} ${String(r.count).padStart(6)} records  at ${r.path}  ${dim(`id: ${r.idField}`)}`);
   warnings.forEach((w) => info(yellow(`! ${w}`)));
@@ -280,12 +286,16 @@ async function cmdCheck(file, values) {
     errors.forEach((e) => info(red(`✖ ${e}`)));
     process.exit(1);
   }
+  if (inferred.length) {
+    info(`inferred ${inferred.length} field(s) from their names ${dim('(set a faker/format to override, or --no-infer)')}`);
+    for (const i of inferred) info(dim(`  ${i.resource}${i.ptr.slice(1).replace(/\/properties\//g, '.').replace(/\/items/g, '[]')}  →  ${i.what}`));
+  }
   info(dim(`generation order: ${order.join(' → ')}`));
   const counts = Object.fromEntries(def.resources.map((r) => [r.name, Math.min(r.count, 2)]));
   // Generate enough parents for relations, but only show one sample of each
   let data;
   try {
-    ({ data } = await buildDataset(def, { seed: values.seed, counts }));
+    ({ data } = await buildDataset(def, { seed: values.seed, counts, infer: values.infer }));
   } catch (e) {
     fail(`Generation failed: ${e.message}`);
   }
@@ -311,6 +321,40 @@ function cmdInit(file = 'mimic.json', values) {
   info(`  next: ${cyan(`mimic serve ${file === 'mimic.json' ? '' : file}`.trim())}`);
 }
 
+async function cmdImport(source, values) {
+  if (!source) fail('Usage: mimic import <openapi.yaml | openapi.json | schema.json | schemas.ts> [-o out] [-n count]');
+  const counts = values.count ?? values.amount ?? [];
+  const count = counts.length ? int(counts[0], 'count') : 20;
+  let result;
+  try {
+    result = await importSource(source, { count, out: values.out });
+  } catch (e) {
+    fail(e.message);
+  }
+  const out = values.out ?? (result.kind === 'zod' ? 'mocks/mimic.config.ts' : 'mocks/mimic.json');
+  if (result.kind === 'zod' && !/\.(ts|mts)$/.test(out)) fail('zod imports produce a live TypeScript config: use -o <file>.ts');
+  if (result.kind !== 'zod' && !out.endsWith('.json')) fail('OpenAPI / JSON Schema imports produce JSON: use -o <file>.json');
+  if (fs.existsSync(out) && !values.force) fail(`${out} already exists (use --force to overwrite)`);
+  if (!result.resources.length) {
+    result.warnings.forEach((w) => info(yellow(`! ${w}`)));
+    fail(`Nothing to import from ${source}`);
+  }
+  fs.mkdirSync(path.dirname(path.resolve(out)), { recursive: true });
+  fs.writeFileSync(out, result.kind === 'zod' ? result.source : JSON.stringify(result.mock, null, 2) + '\n');
+  if (!values.quiet) result.warnings.forEach((w) => info(yellow(`! ${w}`)));
+  info(green(`✔ imported ${result.resources.length} resource(s) from ${source} (${result.kind}) into ${out}`));
+  try {
+    const def = await readMockFile(out);
+    for (const r of def.resources) info(`  ${cyan(r.name.padEnd(16))} ${r.path}  ${dim(`id: ${r.idField}`)}`);
+    const { inferred, errors } = analyze(def, { infer: values.infer });
+    if (inferred.length) info(dim(`  ${inferred.length} field(s) get smart defaults from their names`));
+    errors.forEach((e) => info(red(`✖ ${e}`)));
+  } catch (e) {
+    info(red(`✖ the imported file doesn't load yet: ${e.message}`));
+  }
+  info(`  next: ${cyan(`mimic check ${out}`)}  then  ${cyan(`mimic serve ${out} --watch`)}`);
+}
+
 function cmdSkill(action, values) {
   if (action !== 'install') fail('Usage: mimic skill install [--project]   (--project installs into ./.claude/skills)');
   const home = process.env.CLAUDE_CONFIG_DIR ?? path.join(process.env.HOME ?? process.env.USERPROFILE ?? '.', '.claude');
@@ -325,9 +369,12 @@ function cmdSkill(action, values) {
 
 // ---------------------------------------------------------------- main
 
+const [major] = process.versions.node.split('.').map(Number);
+if (major < 24) fail(`mimic needs Node 24 or newer (you have ${process.versions.node}). Try: nvm install 26`);
+
 let parsed;
 try {
-  parsed = parseArgs({ options: OPTIONS, allowPositionals: true, strict: true });
+  parsed = parseArgs({ options: OPTIONS, allowPositionals: true, strict: true, allowNegative: true });
 } catch (e) {
   fail(`${e.message}\n\n${HELP}`);
 }
@@ -348,6 +395,7 @@ if (values.version) {
     fakers: () => cmdFakers(arg),
     init: () => cmdInit(arg, values),
     skill: () => cmdSkill(arg, values),
+    import: () => cmdImport(arg, values),
     file: () => fail('`mimic file` was replaced by: mimic generate <mock-file> -o out.json -n 100'),
     http: () => fail('`mimic http` was replaced by: mimic push <mock-file> --url http://host:port -X POST'),
   };

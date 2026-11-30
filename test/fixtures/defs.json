@@ -1,0 +1,18 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$defs": {
+    "Customer": {
+      "type": "object",
+      "properties": {
+        "id": { "type": "integer" },
+        "name": { "type": "string" },
+        "billing": { "$ref": "#/$defs/Address" }
+      }
+    },
+    "Address": { "type": "object", "properties": { "street": { "type": "string" }, "city": { "type": "string" } } },
+    "OrderItem": {
+      "type": "object",
+      "properties": { "id": { "type": "string" }, "customerId": { "type": "integer" }, "price": { "type": "number" } }
+    }
+  }
+}

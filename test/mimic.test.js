@@ -69,7 +69,7 @@ test('legacy v0.x example files still generate (faker v4 names, draft-04 refs)',
 });
 
 test('example mock files are valid', async () => {
-  for (const f of ['blog.json', 'sources.json']) {
+  for (const f of ['blog.json', 'sources.json', 'shop.config.ts']) {
     const { data } = await buildDataset(await readMockFile(ex(f)));
     assert.ok(Object.values(data).every((rows) => rows.length > 0), f);
   }

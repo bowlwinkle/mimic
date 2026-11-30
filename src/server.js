@@ -92,8 +92,8 @@ async function readBody(req) {
 }
 
 /** Find top-level `from` relations: [{ child, field, parent, parentField }] */
-function relationsOf(def) {
-  const { prepared } = analyze(def);
+function relationsOf(def, infer) {
+  const { prepared } = analyze(def, { infer });
   const out = [];
   for (const r of def.resources) {
     const props = prepared.get(r.name)?.schema?.properties ?? {};
@@ -112,17 +112,17 @@ function relationsOf(def) {
  *   load:    async () => normalized definition (re-called on reset/reload)
  *   options: { seed, counts, delay, base, log }
  */
-export async function createMockServer(load, { seed, counts, delay = 0, base = '', log = console.log } = {}) {
+export async function createMockServer(load, { seed, counts, infer, delay = 0, base = '', log = console.log } = {}) {
   let def, db, routes, relations;
   base = base ? `/${base.replace(/^\/+|\/+$/g, '')}` : '';
 
   async function reset() {
     const nextDef = await load();
-    const { data } = await buildDataset(nextDef, { seed, counts });
+    const { data } = await buildDataset(nextDef, { seed, counts, infer });
     def = nextDef;
     db = data;
     routes = def.resources.map((r) => ({ ...r, full: `${base}${r.path}` }));
-    relations = relationsOf(def);
+    relations = relationsOf(def, infer);
     return { def, db };
   }
   await reset();

@@ -1,11 +1,12 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { enableTsHooks } from './ts-hooks.js';
 
 const DEFAULT_COUNT = 10;
 
 /**
- * Read a mock definition from disk (.json, .js, .mjs, .cjs).
+ * Read a mock definition from disk (.json, .js, .mjs, .cjs, .ts, .mts).
  * JS modules are re-imported on every call so `serve --watch` picks up edits.
  */
 export async function readMockFile(file) {
@@ -19,14 +20,15 @@ export async function readMockFile(file) {
     } catch (e) {
       throw new Error(`Invalid JSON in ${file}: ${e.message}`);
     }
-  } else if (['.js', '.mjs', '.cjs'].includes(ext)) {
+  } else if (['.js', '.mjs', '.cjs', '.ts', '.mts'].includes(ext)) {
+    if (/\.m?ts$/.test(ext)) enableTsHooks();
     const url = pathToFileURL(abs);
     url.searchParams.set('t', String(fs.statSync(abs).mtimeMs));
     const mod = await import(url.href);
     raw = mod.default ?? mod;
     if (typeof raw === 'function') raw = await raw();
   } else {
-    throw new Error(`Unsupported file type "${ext}" (use .json, .js, .mjs or .cjs)`);
+    throw new Error(`Unsupported file type "${ext}" (use .json, .js, .mjs, .cjs, .ts or .mts)`);
   }
   return normalize(raw, path.basename(abs, ext));
 }
@@ -82,5 +84,5 @@ export function normalize(raw, fallbackName = 'items') {
     if (names.has(r.name)) throw new Error(`Duplicate resource name "${r.name}"`);
     names.add(r.name);
   }
-  return { seed, refDate: raw.refDate, options, resources };
+  return { seed, refDate: raw.refDate, infer: raw.infer, options, resources };
 }
