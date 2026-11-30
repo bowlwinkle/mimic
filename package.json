@@ -1,22 +1,46 @@
 {
   "name": "mimic-mock",
-  "version": "2.0.0",
-  "description": "Describe your data once with JSON Schema + faker; get a fake REST API, fixture files, or seed a real backend in seconds.",
+  "version": "2.1.0",
+  "description": "Fake REST APIs, fixtures and seed data from OpenAPI, zod or JSON Schema, with realistic values inferred from field names.",
   "type": "module",
   "main": "./src/index.js",
-  "exports": "./src/index.js",
+  "exports": {
+    ".": {
+      "types": "./src/index.d.ts",
+      "default": "./src/index.js"
+    }
+  },
   "bin": {
     "mimic": "bin/mimic.js"
   },
-  "files": ["bin", "src", "examples", "skill"],
+  "files": [
+    "bin",
+    "src",
+    "examples",
+    "skill"
+  ],
   "engines": {
-    "node": ">=20"
+    "node": ">=24"
   },
   "scripts": {
-    "test": "node --test test/",
-    "start": "node bin/mimic.js serve examples/blog.json"
+    "test": "node --test \"test/**/*.test.js\"",
+    "start": "node bin/mimic.js serve examples/blog.json",
+    "typecheck": "npx -y -p typescript@5 tsc --noEmit --strict --module nodenext --allowImportingTsExtensions examples/shop.config.ts"
   },
-  "keywords": ["mock", "fake", "api", "json-schema", "faker", "fixtures", "rest", "mock-server"],
+  "keywords": [
+    "api",
+    "fake",
+    "faker",
+    "fixtures",
+    "json-schema",
+    "mock",
+    "mock-api",
+    "mock-server",
+    "openapi",
+    "rest",
+    "swagger",
+    "zod"
+  ],
   "author": "Lucas Gansberg",
   "license": "MIT",
   "repository": {
@@ -25,6 +49,11 @@
   },
   "dependencies": {
     "@faker-js/faker": "^10.6.0",
-    "json-schema-faker": "^0.6.4"
+    "json-schema-faker": "^0.6.4",
+    "yaml": "^2.9.1"
+  },
+  "types": "./src/index.d.ts",
+  "devDependencies": {
+    "zod": "^4.6.7"
   }
 }

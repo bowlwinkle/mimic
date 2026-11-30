@@ -1,5 +1,6 @@
 import { createGenerator, define } from 'json-schema-faker';
 import { faker } from '@faker-js/faker';
+import { inferField, inferRelationTarget, isUndecided, dropMeaninglessBounds, numericFallback, primaryType, singular } from './infer.js';
 
 // faker.js v4 (what mimic v0.x shipped with) -> @faker-js/faker v10 renames.
 // Lets old schemas keep working; `mimic check` reports each rewrite.
@@ -78,17 +79,71 @@ function walk(node, visit, ptr = '#') {
 }
 
 /**
- * Clone a resource schema, upgrade legacy faker paths, and report problems.
- * Returns { schema, deps: Set<resource>, errors: string[], warnings: string[] }.
+ * From a JSON pointer, work out the field's name and its naming context (nearest first).
+ *   #/properties/author/properties/name  -> { name: 'name', context: ['author'] }
+ *   #/properties/tags/items              -> { name: 'tag',  context: ['tags'] }
  */
-export function prepareSchema(resource, resourceNames) {
+function fieldAt(ptr) {
+  const seg = ptr.split('/').slice(1).map((s) => s.replace(/~1/g, '/').replace(/~0/g, '~'));
+  const steps = [];
+  for (let i = 0; i < seg.length; i++) {
+    if (['properties', 'patternProperties', '$defs', 'definitions'].includes(seg[i]) && i + 1 < seg.length) {
+      steps.push({ kind: seg[i] === 'properties' ? 'prop' : 'def', name: seg[++i] });
+    } else if (seg[i] === 'items') {
+      steps.push({ kind: 'items' });
+    }
+  }
+  const last = steps.at(-1);
+  let name = null;
+  let ctxSteps = steps.slice(0, -1);
+  if (last?.kind === 'prop') name = last.name;
+  else if (last?.kind === 'items' && steps.at(-2)?.kind === 'prop') {
+    name = singular(steps.at(-2).name);
+    ctxSteps = steps.slice(0, -1);
+  }
+  return { name, context: ctxSteps.filter((s) => s.name).map((s) => s.name).reverse() };
+}
+
+const describePatch = (p) =>
+  p.from ? `from ${p.from}` : p.format ? `format ${p.format}` : p.pattern ? `pattern ${p.pattern}` : typeof p.faker === 'string' ? p.faker : `${Object.keys(p.faker)[0]}(${JSON.stringify(Object.values(p.faker)[0]).slice(1, -1)})`;
+
+/**
+ * Clone a resource schema, upgrade legacy faker paths, infer smart defaults, report problems.
+ * Returns { schema, deps, errors, warnings, inferred, candidates }.
+ */
+export function prepareSchema(resource, allResources, { infer = true } = {}) {
+  const resourceNames = allResources.map((r) => (typeof r === 'string' ? r : r.name));
+  const resourceObjs = resourceNames.map((name) => ({ name }));
   const schema = structuredClone(resource.schema);
   const deps = new Set();
   const errors = [];
   const warnings = [];
+  const inferred = [];
+  const candidates = [];
   const where = (ptr) => `${resource.name}: ${ptr}`;
 
   walk(schema, (node, ptr) => {
+    dropMeaninglessBounds(node);
+    // Prism / OpenAPI vendor extension
+    if (node['x-faker'] !== undefined && node.faker === undefined) { node.faker = node['x-faker']; delete node['x-faker']; }
+    // draft-04 `definitions` -> 2020-12 `$defs` (before inference so context names are right)
+    if (node.definitions && !node.$defs) { node.$defs = node.definitions; delete node.definitions; }
+    if (infer && ptr !== '#' && isUndecided(node, { refinable: true })) {
+      const { name, context } = fieldAt(ptr);
+      const isOwnId = ptr === `#/properties/${resource.idField}` && primaryType(node) !== 'string';
+      if (name && !isOwnId) {
+        const target = isUndecided(node) && ['string', 'integer', 'number', undefined].includes(primaryType(node))
+          ? inferRelationTarget(name, resourceObjs, resource.name) : null;
+        const fallback = inferField(name, node, [...context, resource.name]);
+        if (target) candidates.push({ node, ptr, name, target, fallback });
+        else if (fallback) {
+          Object.assign(node, fallback);
+          if (fallback.format === undefined && 'format' in fallback) delete node.format;
+          inferred.push({ resource: resource.name, ptr, name, what: describePatch(fallback) });
+        }
+      }
+      if (!isOwnId && !candidates.some((c) => c.node === node)) Object.assign(node, numericFallback(node) ?? {});
+    }
     let legacyNumber = false;
     if ('faker' in node) {
       const f = node.faker;
@@ -124,8 +179,6 @@ export function prepareSchema(resource, resourceNames) {
         node.faker = { [node.faker]: [{ ...(min !== undefined && { min }), ...(max !== undefined && { max }) }] };
       }
     }
-    // draft-04 `definitions` -> 2020-12 `$defs`
-    if (node.definitions && !node.$defs) { node.$defs = node.definitions; delete node.definitions; }
     if (typeof node.$ref === 'string') node.$ref = node.$ref.replace(/^#\/definitions\//, '#/$defs/');
     if (typeof node.from === 'string') {
       const [target] = node.from.split('.');
@@ -134,7 +187,21 @@ export function prepareSchema(resource, resourceNames) {
       else deps.add(target);
     }
   });
-  return { schema, deps, errors, warnings };
+  return { schema, deps, errors, warnings, inferred, candidates };
+}
+
+/** Would adding the edge from -> to create a cycle in deps? */
+function createsCycle(depsByName, from, to) {
+  const stack = [to];
+  const seen = new Set();
+  while (stack.length) {
+    const n = stack.pop();
+    if (n === from) return true;
+    if (seen.has(n)) continue;
+    seen.add(n);
+    stack.push(...(depsByName.get(n) ?? []));
+  }
+  return false;
 }
 
 function topoSort(resources, depsByName) {
@@ -183,19 +250,35 @@ define('from', function (value, _schema, ctx) {
 });
 
 /** Throw one readable error listing every schema problem, or return prepared resources. */
-export function analyze(def) {
+export function analyze(def, { infer } = {}) {
   const names = def.resources.map((r) => r.name);
+  const useInfer = infer ?? def.infer ?? true;
   const prepared = new Map();
   const errors = [];
   const warnings = [];
+  const inferred = [];
   for (const r of def.resources) {
-    const p = prepareSchema(r, names);
+    const p = prepareSchema(r, names, { infer: useInfer });
     prepared.set(r.name, p);
     errors.push(...p.errors);
     warnings.push(...p.warnings);
+    inferred.push(...p.inferred);
   }
-  const order = errors.length ? names : topoSort(def.resources, new Map([...prepared].map(([n, p]) => [n, p.deps])));
-  return { prepared, order, errors, warnings };
+  // Inferred relations (`userId` -> users) are added only where they don't create a cycle;
+  // otherwise the field falls back to a plain inferred value.
+  const depsByName = new Map([...prepared].map(([n, p]) => [n, p.deps]));
+  for (const r of def.resources) {
+    for (const c of prepared.get(r.name).candidates) {
+      const patch = createsCycle(depsByName, r.name, c.target) ? c.fallback : { from: c.target };
+      if (!patch) continue;
+      Object.assign(c.node, patch);
+      if ('format' in patch && patch.format === undefined) delete c.node.format;
+      if (patch.from) depsByName.get(r.name).add(c.target);
+      inferred.push({ resource: r.name, ptr: c.ptr, name: c.name, what: describePatch(patch) });
+    }
+  }
+  const order = errors.length ? names : topoSort(def.resources, depsByName);
+  return { prepared, order, errors, warnings, inferred };
 }
 
 // Realistic values for standard `format`s (seeded via faker, so still reproducible).
@@ -213,6 +296,9 @@ function realisticFormats(refDate) {
     ipv4: () => faker.internet.ipv4(),
     ipv6: () => faker.internet.ipv6(),
     uuid: () => faker.string.uuid(),
+    'future-date-time': () => faker.date.between({ from: refDate, to: new Date(refDate.getTime() + 365 * 864e5) }).toISOString(),
+    'future-date': () => faker.date.between({ from: refDate, to: new Date(refDate.getTime() + 365 * 864e5) }).toISOString().slice(0, 10),
+    birthdate: () => faker.date.birthdate({ min: 18, max: 80, mode: 'age', refDate }).toISOString().slice(0, 10),
     phone: () => faker.phone.number(),
   };
 }
@@ -224,8 +310,8 @@ const hashName = (s) => [...s].reduce((h, c) => (Math.imul(h, 31) + c.charCodeAt
  *   seed:   number for reproducible output (default: def.seed ?? 1)
  *   counts: { [resource]: n } overrides
  */
-export async function buildDataset(def, { seed, counts = {}, only } = {}) {
-  const { prepared, order, errors, warnings } = analyze(def);
+export async function buildDataset(def, { seed, counts = {}, only, infer } = {}) {
+  const { prepared, order, errors, warnings } = analyze(def, { infer });
   if (errors.length) {
     const err = new Error(`Schema problems:\n  - ${errors.join('\n  - ')}`);
     err.problems = errors;

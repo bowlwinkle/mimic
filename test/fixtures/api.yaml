@@ -1,0 +1,73 @@
+openapi: 3.1.0
+info: { title: Fixture API, version: 1.0.0 }
+servers:
+  - url: https://api.example.com/v1
+paths:
+  /users:
+    get:
+      responses:
+        '200':
+          description: wrapped list
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { type: array, items: { $ref: '#/components/schemas/User' } }
+                  total: { type: integer }
+    post:
+      requestBody:
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/User' }
+      responses: { '201': { description: created } }
+  /users/{userId}:
+    get:
+      parameters: [{ name: userId, in: path, required: true, schema: { type: integer } }]
+      responses:
+        '200': { description: one, content: { application/json: { schema: { $ref: '#/components/schemas/User' } } } }
+  /users/{userId}/posts:
+    get:
+      responses:
+        '200':
+          description: posts by user
+          content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/Post' } } } }
+  /users/search:
+    get:
+      responses:
+        '200': { description: search, content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/User' } } } } }
+  /health:
+    get:
+      responses:
+        '200': { description: ok, content: { application/json: { schema: { type: object, properties: { ok: { type: boolean } } } } } }
+components:
+  schemas:
+    Base:
+      type: object
+      properties:
+        id: { type: integer, format: int64 }
+        createdAt: { type: string }
+    User:
+      allOf:
+        - $ref: '#/components/schemas/Base'
+        - type: object
+          properties:
+            firstName: { type: string }
+            email: { type: string }
+            password: { type: string, writeOnly: true }
+            motto: { type: string, x-faker: company.catchPhrase }
+            address: { $ref: '#/components/schemas/Address' }
+    Address:
+      type: object
+      properties:
+        street: { type: string }
+        city: { type: string }
+    Post:
+      type: object
+      properties:
+        id: { type: integer }
+        title: { type: string }
+        body: { type: string, nullable: true }
+    Error:
+      type: object
+      properties: { message: { type: string } }

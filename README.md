@@ -4,7 +4,7 @@
 
 **Describe your data once and get a working fake REST API, fixture files, or a seeded backend in seconds.**
 
-mimic takes one mock file: a list of resources, each with a [JSON Schema](https://json-schema.org/) and a count. It generates realistic, reproducible data with [faker](https://fakerjs.dev/) and [json-schema-faker](https://github.com/json-schema-faker/json-schema-faker), with real foreign keys between resources. Then you can:
+mimic takes one mock file: a list of resources, each with a [JSON Schema](https://json-schema.org/) and a count. You can write the file yourself or **import it from an OpenAPI spec, JSON Schema or zod schemas you already have**. mimic generates realistic, reproducible data with [faker](https://fakerjs.dev/) and [json-schema-faker](https://github.com/json-schema-faker/json-schema-faker). It **picks realistic values from field names** (`email`, `createdAt`, `price`, ...) and links `userId`-style fields to real records. Then you can:
 
 | | |
 |---|---|
@@ -13,11 +13,13 @@ mimic takes one mock file: a list of resources, each with a [JSON Schema](https:
 | `mimic push` | Seed a real API by POSTing (or PUT/PATCHing) every record |
 
 ```bash
-npx -y github:bowlwinkle/mimic init          # writes mimic.json (users → posts → comments)
-npx -y github:bowlwinkle/mimic serve --watch # http://127.0.0.1:3000/users, /posts, /users/1/posts ...
+npx -y github:bowlwinkle/mimic import openapi.yaml   # or schema.json, or src/schemas.ts (zod)
+npx -y github:bowlwinkle/mimic serve --watch         # http://127.0.0.1:3000/... every collection in the spec
 ```
 
-Requires Node 20 or newer. Its only dependencies are `@faker-js/faker` and `json-schema-faker`.
+No spec? `mimic init` writes a starter file (users → posts → comments).
+
+Requires Node 24 or newer (26 LTS recommended). Its dependencies are `@faker-js/faker`, `json-schema-faker` and `yaml`.
 
 ## Install
 
@@ -77,6 +79,37 @@ Then ask Claude something like *"give me a mock API for the orders page"*. It re
 
 `mimic check` validates the file and prints one sample record per resource. Unknown faker methods, broken `from` references and cycles are all reported together.
 
+### Smart defaults
+
+You don't have to annotate every field. When a field has no `faker`, `format`, `enum` or `pattern`, mimic picks a generator from its name and from what it's the name *of*:
+
+| Field | Generates |
+|---|---|
+| `firstName`, `last_name`, `email`, `phone`, `username`, `avatarUrl` | person data |
+| `name` | a person's name under `users`/`customers`/`author`, a product name under `products`, a company under `company`, a pet name under `pets` |
+| `title` | a job title for people, a short sentence otherwise |
+| `createdAt`, `updated_at`, `publishedOn` | recent date-times; `expiresAt` and `dueDate` are in the future; `dob` is a birthdate |
+| `street`, `city`, `zip`, `country`, `lat`/`lng` | address parts |
+| `price`, `total`, `amount` · `age` · `rating` · `quantity` · `likes` | money · 18–90 · 1–5 · 1–10 · counts (inside any bounds you set) |
+| `description`, `body`, `bio`, `slug`, `sku`, `currency`, `token`, ... | sensible text and codes |
+| `userId`, `user_id`, `tagIds` | **links to the `users` / `tags` resource** (skipped if it would create a cycle) |
+
+`mimic check` lists every inferred field. To override one, give it a `faker` or `format`; to turn inference off, set `"infer": false` in the file or pass `--no-infer`.
+
+## Import what you already have
+
+```bash
+mimic import openapi.yaml            # OpenAPI 3.x or Swagger 2.0, JSON or YAML  -> mocks/mimic.json
+mimic import schema.json             # JSON Schema; each entity in $defs becomes a resource
+mimic import src/schemas.ts          # a module exporting zod 4 schemas          -> mocks/mimic.config.ts
+```
+
+- **OpenAPI:** resources come from the *paths* (`/pets` + `/pets/{id}`), so you get the spec's real routes, base path (`servers`) and id params. `$ref`s, `allOf`, `x-faker` and wrapped lists (`{ data: [...] }`) are handled. `writeOnly` fields like passwords are left out of responses. Search/action endpoints (`/pets/findByStatus`) and non-entity types (`Error`) are skipped, and nested routes (`/users/{id}/posts`) become a linked resource. Everything it decided is printed.
+- **zod:** mimic writes a *live* `mimic.config.ts` that imports your schemas and converts them each time it loads (`schema.toJSONSchema()`), so the mock always matches the app's types. Add hints with `.meta({ faker: 'person.fullName' })`. It works in `"type": "commonjs"` projects and with extensionless imports; path aliases (`@/...`) and enums aren't supported by Node's TypeScript loader.
+- The imported file is an ordinary mock file. Edit counts, add `faker` hints, and commit it.
+
+
+
 Full reference: [skill/mimic/reference.md](skill/mimic/reference.md). Examples: [examples/](examples).
 
 ## Commands
@@ -86,12 +119,13 @@ mimic serve    [file] -p 3000 --watch --delay 200 --base /api -n users=500
 mimic generate [file] -o fixtures/db.json            # several resources -> { users: [...], posts: [...] }
 mimic generate [file] -r users -n 5                  # one resource -> bare array, to stdout
 mimic push     [file] --url http://localhost:8080 -H "Authorization: Bearer $TOKEN" --dry-run
-mimic check    [file]
+mimic check    [file]                               # validate, list inferred fields, show a sample
+mimic import   openapi.yaml -o mocks/mimic.json -n 50
 mimic fakers   price
 mimic init     [file] --template blog|sources
 ```
 
-When `[file]` is left out, mimic looks for `mimic.json`, `mimic.config.js`, `mimic.config.mjs`, `mocks/mimic.json` or `.mimic/mimic.json`.
+When `[file]` is left out, mimic uses the first of these that exists: `mimic.json`, `mimic.config.ts`, `mimic.config.js`, `mimic.config.mjs`, `mocks/mimic.json`, `mocks/mimic.config.ts`, `.mimic/mimic.json`.
 
 ### Server API
 
@@ -107,11 +141,28 @@ When `[file]` is left out, mimic looks for `mimic.json`, `mimic.config.js`, `mim
 | Tool | Best at | Where mimic differs |
 |---|---|---|
 | [json-server](https://github.com/typicode/json-server) | REST over a hand-written `db.json` | mimic *generates* the data, with relations, at any count. `mimic generate` output works as a json-server `db.json`. |
-| [Prism](https://github.com/stoplightio/prism) | Mocking an existing **OpenAPI** spec | You need no spec, and data is stateful, so a POST shows up in the next GET. |
+| [Prism](https://github.com/stoplightio/prism) | Mocking an existing **OpenAPI** spec | Data is stateful (a POST shows up in the next GET) and linked across resources. You can start from the spec (`mimic import`) or without one. |
 | [Mockoon](https://mockoon.com) | GUI-designed mocks, templated responses | One small JSON file that you or Claude can edit, diff and review |
 | [MSW](https://mswjs.io) | Intercepting requests inside the browser or tests | mimic is a real HTTP server any client can call. You can use both. |
 | [Mockaroo](https://mockaroo.com) | Hosted data generator with a UI | Local, free, reproducible with a seed, and scriptable |
 | Raw `@faker-js/faker` / `jsf` | Data in code | mimic adds resources, relations, ids, a server, seeding and validation |
+
+## TypeScript mock files
+
+Node 24+ runs `.ts` mock files directly, with no build step. Wrap the file in `defineMock` to get autocomplete, and checking of the mock file's own fields (`count`, `path` and so on) and of the main schema keywords:
+
+```ts
+// mimic.config.ts
+import { defineMock } from 'mimic-mock';
+
+export default defineMock({
+  resources: {
+    users: { count: 20, schema: { type: 'object', properties: { name: { type: 'string', faker: 'person.fullName' } } } },
+  },
+});
+```
+
+Because it's code, you can share helpers between resources. See [examples/shop.config.ts](examples/shop.config.ts).
 
 ## Programmatic use
 

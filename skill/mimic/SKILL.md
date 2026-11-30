@@ -1,11 +1,11 @@
 ---
 name: mimic
-description: Spin up a fake REST API, fixture files, or seed data from a JSON Schema + faker mock file using the `mimic` CLI. Use when the user wants mock/fake/dummy data, a stub or mock backend for a frontend, test fixtures, sample JSON, seed data for a dev database or API, or says "mimic". Not for mocking functions inside unit tests (use the test framework's mocks) or for recording real traffic.
+description: Spin up a fake REST API, fixture files, or seed data with the `mimic` CLI, from an existing OpenAPI/Swagger spec, zod schemas, JSON Schema, or a small hand-written mock file. Use when the user wants mock/fake/dummy data, a stub or mock backend for a frontend, test fixtures, sample JSON, seed data for a dev database or API, or says "mimic". Not for mocking functions inside unit tests (use the test framework's mocks) or for recording real traffic.
 ---
 
 # mimic: mock APIs and fixture data
 
-`mimic` reads one mock file that lists **resources** (users, orders, and so on), each with a JSON Schema and a record count. It generates realistic, seeded data with faker and then:
+`mimic` reads one mock file that lists **resources** (users, orders, and so on), each with a JSON Schema and a record count. `mimic import` can create that file from an OpenAPI spec, zod schemas or JSON Schema. mimic generates realistic, seeded data, choosing values from field names when the schema doesn't say, and then:
 
 - `mimic serve` runs a CORS-enabled CRUD REST API (filtering, sorting, pagination, nested routes)
 - `mimic generate` writes JSON or NDJSON fixtures
@@ -13,20 +13,26 @@ description: Spin up a fake REST API, fixture files, or seed data from a JSON Sc
 
 ## 0. Make sure the CLI works
 
-Run `mimic --version`. If it isn't found, use `npx -y github:bowlwinkle/mimic` in place of `mimic` in every command below, or ask the user whether to install it globally with `npm i -g github:bowlwinkle/mimic`. It needs Node 20 or newer.
+Run `mimic --version`. If it isn't found, use `npx -y github:bowlwinkle/mimic` in place of `mimic` in every command below, or ask the user whether to install it globally with `npm i -g github:bowlwinkle/mimic`. It needs Node 24 or newer.
 
-## 1. Work out the data shape. Don't invent it if the code already defines it
+## 1. Start from what the project already has
 
-Look in this order and stop at the first good source:
-1. An existing mock file: `mimic.json`, `mocks/mimic.json`, `.mimic/mimic.json`
-2. The code that will consume the API: TypeScript types and interfaces, zod or yup schemas, API client calls (`fetch('/api/...')`, axios, react-query keys), GraphQL or OpenAPI specs, ORM models (Prisma, TypeORM, SQLAlchemy, Django), existing fixture JSON
-3. The user's description
+Look in this order and use the first good source:
 
-Match field names, casing, nesting, id type (number or uuid string) and URL paths exactly to what the consumer expects. That is the whole point of the mock. Ask the user only if none of these sources exist and the request is ambiguous.
+1. **An existing mock file**: `mimic.json`, `mimic.config.ts`, `mocks/mimic.json`, `mocks/mimic.config.ts`, `.mimic/mimic.json`. Edit it; don't start over.
+2. **An OpenAPI/Swagger spec** (`openapi.yaml`, `swagger.json`, `api/*.yaml`; search for `openapi:` or `"swagger"`): run `mimic import <spec>`.
+3. **zod 4 schemas** the app uses for its API types: `mimic import <file-exporting-them>.ts`. This writes a live `mocks/mimic.config.ts` that stays in sync with the app. If a schema file can't load (path aliases, enums), make a tiny file that re-exports just the schemas and import that.
+4. **A JSON Schema file** with `$defs`: `mimic import schema.json`.
+5. **Otherwise, read the consumer code**: TypeScript types, API client calls (`fetch('/api/...')`, axios, react-query keys), ORM models (Prisma, TypeORM, SQLAlchemy, Django), existing fixtures. Write the mock file by hand (step 2).
+6. **The user's description.** Ask only if none of the above exist and the request is ambiguous.
 
-## 2. Write the mock file
+`mimic import` prints what it decided: wrapped responses, skipped search endpoints, nested routes. Check those decisions against how the app actually calls the API, and adjust `path` or `count` in the generated file if needed.
 
-Default location: `mocks/mimic.json`, or `mimic.json` at the repo root if `mocks/` would be odd there. Template:
+Match field names, casing, nesting, id type (number or uuid string) and URL paths exactly to what the consumer expects. That is the whole point of the mock.
+
+## 2. Write (or touch up) the mock file
+
+Default location: `mocks/mimic.json`. **Smart defaults do most of the work.** Fields named `firstName`, `email`, `createdAt`, `price`, `city`, `avatarUrl`, `description`, and the like get realistic values automatically. `userId`/`tagIds`-style fields link to the `users`/`tags` resource. So a plain schema is often enough:
 
 ```json
 {
@@ -37,9 +43,10 @@ Default location: `mocks/mimic.json`, or `mimic.json` at the repo root if `mocks
       "schema": {
         "type": "object",
         "properties": {
-          "name":  { "type": "string", "faker": "person.fullName" },
-          "email": { "type": "string", "format": "email" },
-          "role":  { "enum": ["admin", "member"] }
+          "name":  { "type": "string" },
+          "email": { "type": "string" },
+          "role":  { "enum": ["admin", "member"] },
+          "createdAt": { "type": "string" }
         }
       }
     },
@@ -49,8 +56,8 @@ Default location: `mocks/mimic.json`, or `mimic.json` at the repo root if `mocks
       "schema": {
         "type": "object",
         "properties": {
-          "userId": { "from": "users.id" },
-          "total":  { "type": "number", "faker": { "finance.amount": [{ "min": 5, "max": 500, "dec": 2 }] } },
+          "userId": { "type": "integer" },
+          "total":  { "type": "number" },
           "items":  { "type": "array", "minItems": 1, "maxItems": 4, "items": { "type": "string", "faker": "commerce.productName" } },
           "placedAt": { "type": "string", "format": "date-time" }
         }
@@ -60,9 +67,11 @@ Default location: `mocks/mimic.json`, or `mimic.json` at the repo root if `mocks
 }
 ```
 
+Add an explicit `faker` (or `enum`/`format`) **only** where the name is ambiguous or the inferred value is wrong for this domain. Examples: `items` above, a `status` field (always use an `enum`), or `name` on a resource whose type mimic can't tell (it falls back to random words).
+
 Rules that matter:
 - **ids are automatic.** If a schema has no `id` property, mimic assigns 1..n. Declare `"id": { "type": "string", "format": "uuid" }` only when the consumer expects string ids. Set `"idField": "_id"` on the resource for other id names.
-- **Foreign keys use `"from": "resource.field"`** and always point at a real parent record. Child resources also get nested routes such as `GET /users/3/orders`. Cycles are an error.
+- **Foreign keys:** `<thing>Id` fields link to a `things` resource automatically. Use `"from": "resource.field"` when the name doesn't match (for example `authorId` → `users`). Linked fields always point at real parent records, and children also get nested routes such as `GET /users/3/orders`. Explicit `from` cycles are an error; inferred links that would make a cycle are skipped.
 - **Use `enum` for fixed sets of values**, not `pattern`.
 - **Never guess faker paths.** Run `mimic fakers <word>` (for example `mimic fakers price`) to find real ones. To pass arguments, use the object form `{ "module.method": [args] }`.
 - `format` (`email`, `uri`, `uuid`, `date-time`, `date`, `ipv4`, `hostname`) already produces realistic values without faker.
@@ -80,7 +89,7 @@ The full schema and route details are in [reference.md](reference.md).
 mimic check mocks/mimic.json
 ```
 
-This prints each resource, any errors, and one sample record per resource. Fix every error, then look at the sample: are the values plausible for each field name? Change the faker methods until they are. If it reports a faker v4 name warning, replace that path with the suggested one.
+This prints each resource, any errors, **every inferred field** (`users.createdAt → format date-time`, `orders.userId → from users`) and one sample record per resource. Fix every error. Then read the inferred list and the sample: are the values plausible for this domain? Where they aren't, add an explicit `faker`/`enum`/`format` to that field. If it reports a faker v4 name warning, replace that path with the suggested one.
 
 ## 4. Use it
 
