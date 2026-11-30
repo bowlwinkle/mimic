@@ -1,24 +1,30 @@
 {
-  "name": "mock-data-generator",
-  "version": "0.1.0",
-  "description": "Generates data from JSON schema using json-schema-faker/faker.js for ES, HTTP POST, File",
-  "main": "index.js",
-  "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1"
+  "name": "mimic-mock",
+  "version": "2.0.0",
+  "description": "Describe your data once with JSON Schema + faker; get a fake REST API, fixture files, or seed a real backend in seconds.",
+  "type": "module",
+  "main": "./src/index.js",
+  "exports": "./src/index.js",
+  "bin": {
+    "mimic": "bin/mimic.js"
   },
+  "files": ["bin", "src", "examples", "skill"],
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "test": "node --test test/",
+    "start": "node bin/mimic.js serve examples/blog.json"
+  },
+  "keywords": ["mock", "fake", "api", "json-schema", "faker", "fixtures", "rest", "mock-server"],
   "author": "Lucas Gansberg",
   "license": "MIT",
-  "bin": {
-    "mimic": "index.js"
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/bowlwinkle/mimic.git"
   },
   "dependencies": {
-    "axios": "^0.18.1",
-    "chalk": "^2.4.2",
-    "cors": "^2.8.5",
-    "express": "^4.17.1",
-    "faker": "^4.1.0",
-    "json-beautify": "^1.1.0",
-    "json-schema-faker": "^0.5.0-rc17",
-    "yargs": "^11.1.0"
+    "@faker-js/faker": "^10.6.0",
+    "json-schema-faker": "^0.6.4"
   }
 }

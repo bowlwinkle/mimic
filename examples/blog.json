@@ -1,0 +1,51 @@
+{
+  "$comment": "Starter mock: users -> posts -> comments. Run: mimic serve examples/blog.json",
+  "seed": 42,
+  "resources": {
+    "users": {
+      "count": 10,
+      "schema": {
+        "type": "object",
+        "properties": {
+          "name": { "type": "string", "faker": "person.fullName" },
+          "email": { "type": "string", "faker": "internet.email" },
+          "avatar": { "type": "string", "faker": "image.avatar" },
+          "role": { "enum": ["admin", "editor", "viewer"] },
+          "createdAt": { "type": "string", "faker": "date.past" }
+        }
+      }
+    },
+    "posts": {
+      "count": 30,
+      "schema": {
+        "type": "object",
+        "properties": {
+          "userId": { "from": "users.id" },
+          "title": { "type": "string", "faker": "lorem.sentence" },
+          "body": { "type": "string", "faker": "lorem.paragraphs" },
+          "status": { "enum": ["draft", "published", "archived"] },
+          "tags": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 3,
+            "uniqueItems": true,
+            "items": { "enum": ["news", "howto", "opinion", "release", "community"] }
+          },
+          "likes": { "type": "integer", "minimum": 0, "maximum": 500 },
+          "publishedAt": { "type": "string", "format": "date-time" }
+        }
+      }
+    },
+    "comments": {
+      "count": 80,
+      "schema": {
+        "type": "object",
+        "properties": {
+          "postId": { "from": "posts.id" },
+          "userId": { "from": "users.id" },
+          "body": { "type": "string", "faker": "lorem.sentences" }
+        }
+      }
+    }
+  }
+}
